@@ -1,0 +1,14 @@
+MOSS Loom
+
+This independent Windows project adapts the Apache-2.0 licensed trainer at
+https://github.com/oron1208/KromossArtistTrainer
+
+Modified on 2026-12-16 for MOSS-Image Base and SFT, multi-vector prefix
+learning, dictionary interchange, run history and a redesigned desktop UI.
+The bundled ComfyUI node and example workflows are part of MOSS Loom.
+
+The training technique builds on the artist prefix approach published by
+lodestones at https://huggingface.co/lodestones/kromoss-artist-embeddings.
+No third-party artist embeddings, model weights or training images are included.
+The separately installed sd-scripts library is maintained by kohya and contributors.
+https://github.com/kohya-ss/sd-scripts
