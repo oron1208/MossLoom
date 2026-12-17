@@ -13,12 +13,13 @@ import torch
 from PIL import Image
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
-from settings import defaults
+from settings import MODEL_FILES, defaults, model_path, model_title, parse, preset_for, read_config, save_json
 from dataset import scan, prepare, load_batch, fingerprint
 from tables import save_table, inspect_table, export_table, merge_tables
 from trainer import (Run, Sampling, snapshot, restore, signature, summarize, accumulate,
                      gradient_norms, make_previews)
 from comfyui.moss_loom.prefix import apply_prefix
+from manual_captions import CPUEncoder, check_captions
 import studio  # import the GUI without opening a window
 
 
@@ -35,32 +36,13 @@ def expect_error(error, func, *args):
     raise RuntimeError(f"{func.__name__} が {error.__name__} を返しませんでした。")
 
 
-class Stub:
+class Stub(CPUEncoder):
     """Dummy encoders and a differentiable output for checking shapes and gradient routing."""
     device = torch.device("cpu")
 
     def __init__(self, vectors):
         self.vectors = vectors
         self.preview = None
-
-    def load_te(self):
-        pass
-
-    def unload_te(self):
-        pass
-
-    def load_vae(self):
-        pass
-
-    def unload_vae(self):
-        pass
-
-    def encode_image(self, pixels):
-        require(pixels.shape == (3, 512, 512), "画像の前処理")
-        return torch.zeros(128, 32, 32)
-
-    def encode_text(self, caption):
-        return torch.zeros(3 if caption == "blue" else 4, 4096, dtype=torch.bfloat16)
 
     def predict(self, x_t, sigma, context, mask):
         k = self.vectors
@@ -89,6 +71,8 @@ def check_node(path, weight, k):
 
 
 def check_vectors(folder, config, records, names):
+    from manual_lora import check_handoff, check_lora
+
     k = config["vectors"]
     data_id = fingerprint(config, records)
     sig = signature(config, data_id, names)
@@ -119,7 +103,8 @@ def check_vectors(folder, config, records, names):
     state = run.path / "state.safetensors"
     w2 = torch.nn.Parameter(torch.zeros_like(w))
     opt2 = torch.optim.Adam([w2], lr=0.05, foreach=False)
-    for changed in (dict(config, vectors=2), dict(config, model_variant="custom"), dict(config, dit="other.bin")):
+    for changed in (dict(config, vectors=2), dict(config, model_variant="custom"), dict(config, dit="other.bin"),
+                    dict(config, tag_dropout=20.0)):
         other_sig = signature(changed, data_id, names)
         require(other_sig != sig, "学習条件の変更検出")
         expect_error(ValueError, restore, state, other_sig, w2, opt2, changed)
@@ -169,10 +154,33 @@ def check_vectors(folder, config, records, names):
     expect_error(FileExistsError, export_table, out, result)
     check_node(result, weight, k)
     print(f"OK  K={k}  辞書の結合、書き出し、上書き防止、同梱ノードの検索と挿入")
+    check_lora(trained, names, batches[0], config)
+    if k == 4:
+        check_handoff(config, records, data_id)
     return trained
 
 
+def check_presets(folder):
+    # Only touch empty placeholders in the manual check's temporary directory.
+    for preset, filename in MODEL_FILES.items():
+        path = folder / filename
+        path.touch()
+        require(Path(model_path(preset, folder / "previous.safetensors")) == path, "同じフォルダの DiT を優先")
+        require(preset_for(path) == preset_for(filename.upper()) == preset, "モデル選択の自動判別")
+        config = parse({"dit": str(path), "model_variant": preset})
+        require(config["model_variant"] == ("custom" if preset == "kromoss" else preset), "学習形式の維持")
+    require(preset_for("my-model.safetensors") == "custom", "別名の DiT は手動設定")
+    saved = folder / "legacy-kromoss.json"
+    save_json(saved, dict(defaults(), model_variant="custom", dit=str(folder / MODEL_FILES["kromoss"])))
+    restored = parse(read_config(saved, resume=True))
+    require(restored["model_variant"] == "custom" and preset_for(restored["dit"]) == "kromoss"
+            and model_title(restored["model_variant"], restored["dit"]) == "Kromoss v3", "旧 Kromoss 設定の復元")
+    expect_error(ValueError, parse, {"model_variant": "kromoss", "dit": MODEL_FILES["sft"]})
+    print("OK  モデル選択と旧 Kromoss 設定の読み込み")
+
+
 def check(folder):
+    check_presets(folder)
     config = defaults()
     config.update(dataset=str(folder / "data"), output=str(folder / "runs"), cache=str(folder / "cache"),
                   steps=3, batch=2, resolution=512)
@@ -192,6 +200,7 @@ def check(folder):
     records = scan(config)
     names = [s["name"] for s in summarize(records)]
     require(names == ["blue_sky", "ミナ"], "キーワードと順番")
+    check_captions(config, records)
     backend = Path(config["backend"]).resolve()
     sys.path.insert(0, str(backend))
     import library

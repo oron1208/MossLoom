@@ -2,6 +2,7 @@
 """Inspect a dataset without torch and cache CPU tensors in the training worker."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import math
@@ -11,6 +12,7 @@ from pathlib import Path
 import stat
 import tempfile
 
+from captions import caption_plan, with_trigger
 from tables import DIM, name_key, normalize_name
 
 
@@ -245,7 +247,8 @@ def _read(path):
     return load_file(str(path), device="cpu")["data"]
 
 
-def prepare(config: dict, records: list[dict], backend, notify, check_stop) -> tuple[list[dict], dict]:
+def prepare(config: dict, records: list[dict], backend, notify, check_stop, *,
+            keywords=None, preview_ids=None) -> tuple[list[dict], dict]:
     """Encode unique captions and images in separate passes so only one model is needed."""
     check_stop()
     root = Path(config["cache"])
@@ -254,21 +257,70 @@ def prepare(config: dict, records: list[dict], backend, notify, check_stop) -> t
         folder.mkdir(parents=True, exist_ok=True)
         _plain(folder, directory=True)
     te, vae = _encoders(config)
-    prompts = dict(positive=config["preview_prompt"], negative=config["negative_prompt"])
-    captions = dict.fromkeys([r["caption"] for r in records] + list(prompts.values()))
-    paths = {s: texts / (_digest([te, s]) + ".safetensors") for s in captions}
+    mode = config["mode"]
+    counts = Counter(r["name"] for r in records)
+    names = list(counts)
+    if mode == "embedding" or config.get("lora_trigger", "off") == "off":
+        keywords = {}
+    elif mode == "chain":
+        keywords = {name: name for name in names}
+    elif not keywords:
+        from lora_condition import match_condition
+        info = match_condition(Path(config["lora_table"]), names)
+        keywords = dict(zip(names, info["keywords"], strict=True))
+
+    paths = {}
+
+    def cache_path(text):
+        if text not in paths:
+            paths[text] = texts / (_digest([te, text]) + ".safetensors")
+        return str(paths[text])
+
+    steps = config["lora_steps"] if mode == "lora" else config["steps"]
+    if mode == "chain" and not keywords:
+        steps = max(steps, config["lora_steps"])
     image_jobs, result = [], []
-    for r in records:
+    for index, r in enumerate(records):
+        if index % 128 == 0:
+            check_stop()
+        name = r["name"]
+        keyword = keywords[name] if keywords else None
+        plan = caption_plan(config, r, keyword=keyword if mode == "lora" else None)
+        plan = plan.cached(cache_path, math.ceil(steps / counts[name]))
+        lora_plan = plan
+        if mode == "chain" and keywords:
+            lora_plan = caption_plan(config, r, keyword=keyword)
+            lora_plan = lora_plan.cached(cache_path, math.ceil(config["lora_steps"] / counts[name]))
         key = _digest([vae, r["path"], r["size"], r["mtime_ns"], r["width"], r["height"]])
         path = images / (key + ".safetensors")
         image_jobs.append((path, r))
-        result.append(dict(r, text_cache=str(paths[r["caption"]]), image_cache=str(path)))
+        result.append(dict(r, text_cache=plan.at(0), text_plan=plan, lora_plan=lora_plan,
+                           image_cache=str(path)))
+
+    prompt = config["preview_prompt"]
+    prompts = {}
+    if mode != "lora" or not keywords:
+        prompts["positive"] = cache_path(prompt)
+    prompts["negative"] = cache_path(config["negative_prompt"])
+    if keywords:
+        ids = range(len(names)) if preview_ids is None else preview_ids
+        positives = {i: cache_path(with_trigger(config, prompt, keywords[names[i]])) for i in ids}
     _prepare_stage("text", [(path, s) for s, path in paths.items()], backend.load_te,
                    backend.encode_text, backend.unload_te, notify, check_stop)
     _prepare_stage("image", image_jobs, backend.load_vae, backend.encode_image,
                    backend.unload_vae, notify, check_stop)
     check_stop()
-    return result, {key: _read(paths[s]) for key, s in prompts.items()}
+    prompts = {key: _read(path) for key, path in prompts.items()}
+    if keywords:
+        # Load only the selected keyword at render time, even for an all-keywords preview.
+        prompts["lora_positive"] = positives
+    return result, prompts
+
+
+def preview_positive(prompts: dict, index: int, *, lora=False):
+    if lora and "lora_positive" in prompts:
+        return _read(prompts["lora_positive"][index])
+    return prompts["positive"]
 
 
 def load_batch(records: list[dict]):

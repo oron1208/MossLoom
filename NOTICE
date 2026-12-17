@@ -5,10 +5,19 @@ https://github.com/oron1208/KromossArtistTrainer
 
 Modified on 2026-12-16 for MOSS-Image Base and SFT, multi-vector prefix
 learning, dictionary interchange, run history and a redesigned desktop UI.
+Version 0.2 adds frozen-prefix conditioning for DiT LoRA training, stage
+handoff, optimizer checkpoints and paired exports for ComfyUI.
+Version 0.3 adds per-image caption controls, dataset previews and
+dictionary-based text triggers for the LoRA stage.
 The bundled ComfyUI node and example workflows are part of MOSS Loom.
 
 The training technique builds on the artist prefix approach published by
 lodestones at https://huggingface.co/lodestones/kromoss-artist-embeddings.
-No third-party artist embeddings, model weights or training images are included.
+The OOO embedding dictionaries and paired LoRA in examples/ooo are
+distributed under the Apache License, Version 2.0, alongside the tool.
+The OOO examples use Kromoss and MOSS-Image Base, respectively.
+https://huggingface.co/lodestones/Kromoss
+https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base
+No third-party artist dictionaries, base checkpoints or training images are included.
 The separately installed sd-scripts library is maintained by kohya and contributors.
 https://github.com/kohya-ss/sd-scripts

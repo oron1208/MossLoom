@@ -26,7 +26,7 @@ def _counts(vocab: dict, names: list[str]) -> list[int]:
     return [raw.get(name, 0) for name in names]
 
 
-def _vocabulary(meta: dict, rows: int, path: Path) -> list[str]:
+def _vocabulary(meta: dict, rows: int, path: Path) -> tuple[list[str], list[int]]:
     vocab = json.loads(meta.get("vocab_json", "null"))
     if not isinstance(vocab, dict) or vocab.get("version", 1) != 1:
         raise ValueError("vocab_json を内蔵したバージョン 1 のテーブルを選んでください。")
@@ -54,7 +54,7 @@ def _vocabulary(meta: dict, rows: int, path: Path) -> list[str]:
                 or external.get("artists") != names or external.get("sha256", digest) != digest
                 or _counts(external, names) != counts):
             raise ValueError(f"埋め込み辞書と外部辞書 {file.name} が一致しません。")
-    return names
+    return names, counts
 
 
 def _key(text: str) -> str:
@@ -81,26 +81,40 @@ def _resolve(names: list[str], queries: list[str]) -> list[int]:
     return rows
 
 
+def _describe_table(file, path: Path):
+    """Use the same dictionary checks for completion and inference, without loading weights."""
+    if file.keys() != ["weight"]:
+        raise ValueError("weight のみを含む MOSS Loom テーブルを選んでください。")
+    meta = file.metadata() or {}
+    if meta.get("requires_lora", "false").lower() != "false":
+        raise ValueError("LoRA が必要なテーブルは使用できません。")
+    variant = meta.get("model_variant")
+    if variant not in (None, "base", "sft", "custom"):
+        raise ValueError("辞書に未対応のモデル種別が記録されています。")
+    tensor = file.get_slice("weight")
+    shape = tensor.get_shape()
+    if (len(shape) not in (2, 3) or shape[0] < 1 or shape[-1] != WIDTH
+            or (len(shape) == 3 and not 1 <= shape[1] <= 16)):
+        raise ValueError("weight は [N,4096] または [N,K,4096]（K は 1～16）が必要です。")
+    k = 1 if len(shape) == 2 else shape[1]
+    if meta.get("vectors_per_concept", str(k)) != str(k):
+        raise ValueError("vectors_per_concept と weight の形状が一致しません。")
+    names, counts = _vocabulary(meta, shape[0], path)
+    return names, counts, k, variant
+
+
+def keyword_list(path: Path) -> dict:
+    with safe_open(str(path), framework="pt", device="cpu") as file:
+        names, counts, k, variant = _describe_table(file, path)
+    return {"names": names, "counts": counts, "vectors": k, "variant": variant}
+
+
 def _read_prefix(path: Path, queries: list[str]):
     with safe_open(str(path), framework="pt", device="cpu") as file:
-        if file.keys() != ["weight"]:
-            raise ValueError("weight のみを含む MOSS Loom テーブルを選んでください。")
-        meta = file.metadata() or {}
-        if meta.get("requires_lora", "false").lower() != "false":
-            raise ValueError("LoRA が必要なテーブルは使用できません。")
-        variant = meta.get("model_variant")
-        if variant not in (None, "base", "sft", "custom"):
-            raise ValueError(f"未対応の model_variant です。{variant!r}")
+        names, _, k, variant = _describe_table(file, path)
         weight = file.get_tensor("weight")
-        shape = weight.shape
-        if (weight.dtype not in (torch.float16, torch.bfloat16, torch.float32) or len(shape) not in (2, 3)
-                or shape[0] < 1 or shape[-1] != WIDTH or (len(shape) == 3 and not 1 <= shape[1] <= 16)):
-            raise ValueError("weight は浮動小数点の [N,4096] または [N,K,4096]（K は 1～16）が必要です。")
-        k = 1 if len(shape) == 2 else shape[1]
-        if meta.get("vectors_per_concept", str(k)) != str(k):
-            raise ValueError("vectors_per_concept と weight の形状が一致しません。")
-
-        names = _vocabulary(meta, shape[0], path)
+        if weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError("weight は FP16、BF16 または FP32 が必要です。")
         rows = _resolve(names, queries)
         # Copy just the selected rows, preserving both concept order and within-row order.
         prefix = weight[rows].reshape(-1, WIDTH)

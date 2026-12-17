@@ -164,22 +164,25 @@ class KohyaBackend:
         training = self.dit.training
         self.dit.eval()
         try:
-            latents = self.sampler.generate_latents(
-                dit=self.dit,
-                prompt_embeds=positive,
-                prompt_mask=torch.ones(positive.shape[:2], dtype=torch.int32, device=self.device),
-                negative_embeds=negative,
-                negative_mask=torch.ones(negative.shape[:2], dtype=torch.int32, device=self.device),
-                height=h * 16,
-                width=w * 16,
-                steps=steps,
-                guidance_scale=cfg,
-                flow_shift=shift,
-                uncond_skip_layers=self.sampler.DEFAULT_UNCOND_SKIP_LAYERS,
-                seed=seed,
-                device=self.device,
-                show_progress=False,
-            ).cpu()
+            # The LoRA projections stay FP32, as in the training forward pass.
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=getattr(self.dit, "_loom_lora_attached", False)):
+                latents = self.sampler.generate_latents(
+                    dit=self.dit,
+                    prompt_embeds=positive,
+                    prompt_mask=torch.ones(positive.shape[:2], dtype=torch.int32, device=self.device),
+                    negative_embeds=negative,
+                    negative_mask=torch.ones(negative.shape[:2], dtype=torch.int32, device=self.device),
+                    height=h * 16,
+                    width=w * 16,
+                    steps=steps,
+                    guidance_scale=cfg,
+                    flow_shift=shift,
+                    uncond_skip_layers=(() if self.config["model_variant"] == "sft"
+                                        else self.sampler.DEFAULT_UNCOND_SKIP_LAYERS),
+                    seed=seed,
+                    device=self.device,
+                    show_progress=False,
+                ).cpu()
         finally:
             self.dit.train(training)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -15,89 +16,22 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import traceback
 
-from settings import (HOME, LAST, COMFY, EMBEDDINGS, defaults, parse, read_config, save_json,
-                      check_paths, FIELDS, LIMITS, MODEL_TITLES, variant_for, model_path)
+from settings import (HOME, LAST, COMFY, EMBEDDINGS, MODES, defaults, parse, read_config, save_json,
+                      check_paths, FIELDS, LIMITS, CAPTION_FIELDS, TRIGGERS,
+                      model_title, preset_for, variant_for, model_path)
+from ui_widgets import (BG, CARD, NAV, INK, MUTED, LINE, ACCENT, LIGHT, TEAL, MINT, FONT,
+                        frame, label, button, panel, selector, entry)
+from caption_ui import CaptionPreview, caption_controls, caption_summary
+from training_tips import show_tips
 from curve import LossChart
+from lora_export import export_pair
 from trainer import PREFIX, resolve_resume
 from tables import inspect_table, merge_tables, export_table, name_key
 
-BG, CARD, NAV, INK = "#F4F6FB", "#FFFFFF", "#191C38", "#192341"
-MUTED, LINE, ACCENT = "#5F6D84", "#E2E6EF", "#5147DB"
-LIGHT, TEAL, MINT = "#EFEEFF", "#007E76", "#80E3CF"
-FONT = "Yu Gothic UI"
 TENSORS = [("Safetensors", "*.safetensors")]
 JSON = [("JSON", "*.json")]
 STAGES = dict(text="Qwen キャッシュ", image="VAE キャッシュ", model="モデルの準備", preview="プレビュー生成")
-
-
-def frame(parent, color=None, **options):
-    return tk.Frame(parent, bg=color or parent.cget("bg"), **options)
-
-
-def label(parent, text="", size=10, color=INK, bold=False, **options):
-    return tk.Label(parent, text=text, anchor="w", fg=color, bg=parent.cget("bg"),
-                    font=(FONT, size, "bold" if bold else "normal"), **options)
-
-
-def button(parent, text, command, kind="normal", **opts):
-    fg, bg, hover = {"primary": (CARD, ACCENT, "#4236BC"), "normal": (INK, "#EDF0F7", "#E2E6F6"),
-                     "alert": ("#A23F22", "#FFF0E6", "#FFDFCA"), "rail": ("#E4E7FC", "#282C50", "#363B68"),
-                     "ghost": (ACCENT, CARD, LIGHT), "mint": (NAV, MINT, "#A0EFDF")}[kind]
-    b = tk.Button(parent, text=text, font=(FONT, 10, "bold"), fg=fg, bg=bg,
-                  activeforeground=fg, activebackground=hover, bd=0, relief="flat", overrelief="flat",
-                  disabledforeground="#929DB5", highlightthickness=0, cursor="hand2",
-                  padx=12, pady=7, command=command, **opts)
-    b.bind("<Enter>", lambda e: b.configure(bg=hover) if b["state"] != "disabled" else None)
-    b.bind("<Leave>", lambda e: b.configure(bg=bg))
-    return b
-
-
-def panel(parent, title="", hint=""):
-    outer = frame(parent, CARD, highlightthickness=1, highlightbackground=LINE)
-    outer.pack(fill="x", pady=(0, 12))
-    body = frame(outer)
-    body.pack(fill="x", padx=19, pady=(13, 16))
-    if title:
-        label(body, title, 12, bold=True).pack(fill="x")
-    if hint:
-        caption = label(body, hint, 10, MUTED, justify="left")
-        caption.pack(fill="x", pady=(2, 4))
-        body.bind("<Configure>", lambda e: caption.configure(wraplength=max(260, e.width-4)))
-    return body
-
-
-def selector(parent, var, choices, command=None):
-    """Keep every shortcut in sync with manual edits and imported settings."""
-    strip = frame(parent, "#EDEFF8")
-    buttons = []
-    def pick(value):
-        if command is None:
-            var.set(value)
-        else:
-            command(value)
-    def refresh(*_):
-        for key, widget in buttons:
-            active = str(key) == var.get()
-            widget.configure(fg=CARD if active else MUTED,
-                             bg=ACCENT if active else "#EDEFF8",
-                             activebackground="#4137BF" if active else "#DBDCFD",
-                             activeforeground=CARD if active else ACCENT,
-                             relief="flat")
-    for j, (key, text) in enumerate(choices):
-        strip.columnconfigure(j, weight=1, uniform="seg")
-        b = tk.Button(strip, text=text, command=lambda k=key: pick(k), cursor="hand2",
-                      bd=0, highlightthickness=0, font=(FONT, 10, "bold"), padx=5, pady=6, width=1)
-        b.grid(row=0, column=j, sticky="ew", padx=2, pady=2)
-        buttons.append((key,b))
-    var.trace_add("write", refresh)
-    refresh()
-    return strip
-
-
-def entry(parent, var, width=16):
-    return tk.Entry(parent, textvariable=var, font=(FONT, 11), bg="#FBFCFF", fg=INK, width=width,
-                    relief="flat", highlightthickness=1, highlightbackground="#CCD4E3",
-                    highlightcolor=ACCENT, insertbackground=ACCENT, selectbackground=ACCENT)
+MODEL_CHOICES = (("base", "Base"), ("sft", "SFT"), ("kromoss", "Kromoss"), ("custom", "手動設定"))
 
 
 def logo(canvas):
@@ -159,6 +93,11 @@ def duration(seconds):
     return f"{hours:d}h {minutes:02d}m" if hours else f"{minutes:d}m {sec:02d}s"
 
 
+def display_value(value):
+    # Keep small learning rates legible when switching between the two stages.
+    return format(Decimal(str(value)), "f") if type(value) is float else str(value)
+
+
 def table(parent, headings, rows):
     container = frame(parent)
     container.pack(fill="x", pady=(10, 2))
@@ -177,7 +116,7 @@ def table(parent, headings, rows):
 class Studio(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("MOSS Loom   ·   Embedding Studio")
+        self.title("MOSS Loom   ·   Embedding + LoRA")
         self.configure(bg=BG)
         self.geometry(f"{min(1240, self.winfo_screenwidth()-38)}x{min(940, self.winfo_screenheight()-85)}")
         self.minsize(920, 585)
@@ -192,17 +131,18 @@ class Studio(tk.Tk):
         style.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=LIGHT,
                         borderwidth=0, thickness=8, lightcolor=ACCENT, darkcolor=ACCENT)
         self.protocol("WM_DELETE_WINDOW", self.close)
-        self.vars = {k: (tk.BooleanVar(value=v) if isinstance(v, bool) else tk.StringVar(value=str(v)))
+        self.vars = {k: (tk.BooleanVar(value=v) if isinstance(v, bool) else tk.StringVar(value=display_value(v)))
                      for k, v in defaults().items()}
         if LAST.is_file():
             try:
                 self.set_values(read_config(LAST))
             except (ValueError, OSError):
                 pass
+        self.model_preset = tk.StringVar(value=preset_for(self.vars["dit"].get()))
         self.events = queue.Queue()
         self.busy = False
         self.mode = ""
-        self.run_dir = self.last_table = self.preview_path = None
+        self.run_dir = self.last_table = self.last_lora = self.preview_path = None
         self.paused = self.stopping = self.closing = False
         self.rows = []
         self.image = None
@@ -214,6 +154,10 @@ class Studio(tk.Tk):
         self.progress_text = tk.StringVar(value="開始すると、ここに進捗が表示されます。")
         self.base = tk.StringVar()
         self.add = tk.StringVar()
+        self.lora_file = tk.StringVar()
+        self.table_k = None
+        self.table_timer = None
+        self.phase_title = tk.StringVar(value="学習の進行状況")
         self.filter = tk.StringVar()
         self.table_info = None
         self.build()
@@ -232,7 +176,7 @@ class Studio(tk.Tk):
         icon.pack(side="left", padx=(0, 5))
         logo(icon)
         label(brand, "MOSS Loom", 15, CARD, True).pack(side="left")
-        label(rail, "EMBEDDING  STUDIO", 9, "#ACAEE3", True).pack(fill="x", padx=20, pady=(0, 20))
+        label(rail, "EMBEDDING   +   LoRA", 9, "#ACAEE3", True).pack(fill="x", padx=20, pady=(0, 20))
         for i, text in enumerate(self.titles):
             tab = tk.Button(rail, text=f"{i+1:02d}     {text}", bd=0, relief="flat", cursor="hand2",
                             anchor="w", font=(FONT, 11, "bold"), padx=12, pady=10,
@@ -240,7 +184,7 @@ class Studio(tk.Tk):
                             command=lambda i=i: self.show(i))
             tab.pack(fill="x", padx=11, pady=2)
             self.tabs.append(tab)
-        label(rail, "v0.1    /    sd-scripts  0.13.1", 9, "#B5B9DA").pack(side="bottom", padx=10, pady=13)
+        label(rail, "v0.3.2    /    sd-scripts  0.13.1", 9, "#B5B9DA").pack(side="bottom", padx=10, pady=13)
         button(rail, "ガイド", self.help_window, "rail").pack(
             side="bottom", fill="x", padx=14, pady=(6, 0))
         button(rail, "出力先を開く", lambda: open_folder(self.run_dir or self.vars["output"].get()),
@@ -292,7 +236,11 @@ class Studio(tk.Tk):
         self.vars["dataset"].trace_add("write", self.invalidate)
         self.vars["single_name"].trace_add("write", self.invalidate)
         self.vars["dit"].trace_add("write", self.sync_variant)
-        for key in ("vectors", "steps", "model_variant", "resolution", "gpu", "lr"):
+        self.vars["mode"].trace_add("write", self.mode_changed)
+        self.vars["lora_table"].trace_add("write", self.table_changed)
+        self.mode_changed()
+        for key in ("vectors", "steps", "model_variant", "resolution", "gpu", "lr",
+                    "lora_rank", "lora_steps", "lora_lr", "lora_alpha"):
             self.vars[key].trace_add("write", self.refresh_plan)
         self.stage.trace_add("write", self.status_color)
         self.refresh_plan()
@@ -305,56 +253,113 @@ class Studio(tk.Tk):
         self.indicator.configure(fg="#BE502E" if value in ("エラー", "異常終了") else ACCENT if self.busy else TEAL)
 
     def sync_variant(self, *_):
-        self.vars["model_variant"].set(variant_for(self.vars["dit"].get()))
+        path = self.vars["dit"].get()
+        self.model_preset.set(preset_for(path))
+        self.vars["model_variant"].set(variant_for(path))
         if hasattr(self, "dit_field"):
             self.after_idle(lambda: self.dit_field.xview_moveto(1))
 
     def choose_model(self, variant):
         if variant == "custom":
+            self.model_preset.set("custom")
             self.show(2)
             self.dit_field.focus_set()
+            self.dit_field.selection_range(0, "end")
             return
         self.vars["dit"].set(model_path(variant, self.vars["dit"].get()))
+
+    def mode_changed(self, *_):
+        mode = self.vars["mode"].get()
+        self.mode_hint.configure(text={
+            "embedding": "キーワードごとのベクトルを学習し、辞書に保存します。",
+            "chain": "最終辞書を自動で固定。画像ごとにベクトルを挿入し、LoRA のみを更新します。",
+            "lora": "辞書のベクトルを固定し、LoRA のみを更新します。全キーワードとの一致が必要です。",
+        }.get(mode, "学習モードを選んでください。"))
+        if mode == "lora":
+            self.vector_controls.grid_remove()
+            self.vector_desc.grid()
+        else:
+            self.vector_desc.grid_remove()
+            self.vector_controls.grid()
+        self.vector_title.configure(text="辞書のベクトル数" if mode == "lora" else "ベクトル数   /   1〜16")
+        for section in (self.source_panel, self.embedding_panel, self.lora_panel):
+            section.pack_forget()
+        if mode == "lora":
+            self.source_panel.pack(fill="x", pady=(0, 12))
+        else:
+            self.embedding_panel.pack(fill="x", pady=(0, 12))
+        if mode in ("chain", "lora"):
+            self.lora_panel.pack(fill="x", pady=(0, 12))
+        self.table_changed()
+
+    def table_changed(self, *_):
+        if self.table_timer is not None:
+            self.after_cancel(self.table_timer)
+            self.table_timer = None
+        self.table_k = None
+        self.source_hint.configure(text="学習済み辞書を選択してください。", fg=MUTED)
+        if self.vars["mode"].get() == "lora" and self.vars["lora_table"].get().strip():
+            self.table_timer = self.after(300, self.read_source)
+        self.refresh_plan()
+
+    def read_source(self):
+        self.table_timer = None
+        try:
+            info = inspect_table(Path(self.vars["lora_table"].get().strip()).expanduser())
+            self.table_k = info["vectors"]
+            names = info["artists"]
+            sample = "  ·  ".join(names[:4])[:55] + (" …" if len(names) > 4 else "")
+            self.source_hint.configure(text=f"{len(names):,} 件   /   K={self.table_k}   /   {sample}", fg=TEAL)
+        except Exception as exc:
+            self.source_hint.configure(text=str(exc).partition("\n")[0][:75] or "辞書を確認してください。", fg="#BE502E")
+        self.refresh_plan()
 
     def refresh_plan(self, *_):
         if not hasattr(self,"weave"):
             return
         v = self.vars
         variant = v["model_variant"].get()
-        title = MODEL_TITLES.get(variant, "DiT")
+        title = model_title(variant, v["dit"].get())
+        mode = v["mode"].get()
+        existing = mode == "lora"
         self.current.configure(text=title)
-        self.plan_line.configure(text=f"{v['resolution'].get()} px    ·    GPU {v['gpu'].get()}    ·    LR {v['lr'].get()}")
+        self.capacity.configure(text=MODES.get(mode, "—"))
+        lr = v["lora_lr" if existing else "lr"].get()
+        if mode == "chain":
+            lr += " → " + v["lora_lr"].get()
+        self.plan_line.configure(text=f"{v['resolution'].get()} px    ·    GPU {v['gpu'].get()}    ·    LR {lr}")
+        n = len(self.rows)
+        self.vector_desc.configure(text=f"K = {self.table_k}    ·    固定" if self.table_k else "02 学習設定で辞書を選択   →")
         try:
-            k = int(v["vectors"].get())
-            if not 1 <= k <= 16:
+            k = self.table_k if existing else int(v["vectors"].get())
+            if not k or not 1 <= k <= 16:
                 raise ValueError
         except ValueError:
             self.weave.delete("all")
-            self.volume.configure(text="1〜16 の整数を入力")
-            self.capacity.configure(text="ベクトル数を確認")
-            self.weight_hint.configure(text="ベクトル数を確認してください。")
-            return
-        strands(self.weave, k)
-        n = len(self.rows)
-        self.volume.configure(text=f"{k} × 4,096    /    {k*4096:,} パラメータ")
-        self.capacity.configure(text=f"{k} ベクトル    ·    {k*16} KiB / 件")
-        self.weight_hint.configure(text=(f"{n:,} 件合計    {n*k*4096:,} パラメータ    ·    重み {n*k*16:,} KiB"
-                                         if n else f"1 件あたり {k*16} KiB（FP32 の重みのみ）"))
+            self.volume.configure(text="学習済みの辞書を選択" if existing else "1〜16 の整数を入力")
+            self.weight_hint.configure(text="辞書のベクトル数を自動で読み取ります。" if existing else "ベクトル数を確認してください。")
+        else:
+            strands(self.weave, k)
+            self.volume.configure(text=f"{k} × 4,096    /    {k*4096:,} パラメータ")
+            self.weight_hint.configure(text=(f"Embedding {n:,} 件合計    {n*k*4096:,} パラメータ    ·    重み {n*k*16:,} KiB"
+                                             if n else f"1 件あたり {k*16} KiB（Embedding の FP32 重みのみ）"))
         try:
-            steps = int(v["steps"].get())
+            counts = [int(v[f].get()) for f in (("steps", "lora_steps") if mode == "chain" else
+                                                ("lora_steps",) if existing else ("steps",))]
+            steps = sum(counts) if min(counts) > 0 else 0
         except ValueError:
             steps = 0
-        self.plan_value.configure(text=f"{steps:,} 更新" if steps > 0 else "回数を確認")
-        if n and steps > 0:
+        self.plan_value.configure(text=(" → ".join(f"{i:,}" for i in counts) + " 更新") if steps else "回数を確認")
+        if n and steps:
             sizes = [r["count"] for r in self.rows]
             a, b = steps/max(sizes), steps/min(sizes)
             passes = f"{a:.1f}" if min(sizes) == max(sizes) else f"{a:.1f}〜{b:.1f}"
             self.workload.configure(text=f"延べ {steps*n:,} 枚    ·    1 枚あたり平均 {passes} 回")
         else:
-            self.workload.configure(text="素材の集計後に、画像の反復回数を表示します。")
+            self.workload.configure(text="素材の集計後に画像の反復回数を表示します。")
 
     def wheel(self, event):
-        if self.focus_displayof() is None:
+        if self.focus_displayof() is None or event.widget.winfo_toplevel() != self:
             return
         if event.widget.winfo_class() not in ("Text", "Treeview", "TCombobox", "TSpinbox"):
             self.canvas.yview_scroll(-int(event.delta / 120) * 3, "units")
@@ -425,15 +430,18 @@ class Studio(tk.Tk):
         self.plan_line = label(meta, color="#D4D7F5")
         self.plan_line.pack(fill="x")
         p = panel(page)
+        selector(p, self.vars["mode"], list(MODES.items())).pack(fill="x", pady=(0, 9))
         choices = frame(p)
         choices.pack(fill="x")
-        choices.columnconfigure(0, weight=5, uniform="split")
-        choices.columnconfigure(1, weight=6, uniform="split")
-        for i, title in enumerate(("モデル", "ベクトル数   /   1〜16")):
-            label(choices, title, 10, INK, True).grid(row=0, column=i, sticky="w", pady=(0,5))
-        selector(choices, self.vars["model_variant"], [("base","Base"),("sft","SFT"),("custom","手動")],
-                 self.choose_model).grid(row=1, column=0, sticky="ew", padx=(0,20))
-        vector = frame(choices)
+        choices.columnconfigure(1, weight=1)
+        label(choices, "モデル", 10, INK, True).grid(row=0, column=0, sticky="w", padx=(0, 18), pady=(0, 8))
+        selector(choices, self.model_preset, MODEL_CHOICES, self.choose_model).grid(
+            row=0, column=1, sticky="ew", pady=(0, 8))
+        self.vector_title = label(choices, size=10, bold=True)
+        self.vector_title.grid(row=1, column=0, sticky="w", padx=(0, 18))
+        self.vector_desc = button(choices, "", lambda: self.show(1), "ghost")
+        self.vector_desc.grid(row=1, column=1, sticky="ew")
+        self.vector_controls = vector = frame(choices)
         vector.grid(row=1, column=1, sticky="ew")
         field = ttk.Spinbox(vector, from_=1, to=16, textvariable=self.vars["vectors"],
                             width=3, font=(FONT,11), justify="center", wrap=False)
@@ -442,7 +450,8 @@ class Studio(tk.Tk):
         selector(vector, self.vars["vectors"], [(k,str(k)) for k in (1,2,4,8,16)]).pack(fill="x", expand=True)
         self.weight_hint = label(p, size=9, color=TEAL, bold=True)
         self.weight_hint.pack(fill="x", pady=(7,0))
-        p = panel(page, "学習素材", "単独ならフォルダ名を使用します。複数ならサブフォルダごとに 1 件です。")
+        p = panel(page, "学習素材", "単独ならフォルダ名を使用します。複数ならサブフォルダごとに 1 件です。",
+                  advice=lambda: show_tips(self, "dataset"))
         pick_row(p, "画像フォルダ", self.vars["dataset"], True)
         self.fields(p, [("single_name", "単独のキーワード  ·  空欄で自動", None),
                         ("fallback_caption", "説明ファイルがない場合", None)])
@@ -450,13 +459,43 @@ class Studio(tk.Tk):
         row.pack(fill="x", pady=(11,0))
         self.scan_btn = button(row, "一覧を更新", lambda: self.start("scan"))
         self.scan_btn.pack(side="right")
+        self.caption_btn = button(row, "画像とキャプション", self.preview_captions, "ghost")
+        self.caption_btn.pack(side="right", padx=(0, 6))
         label(row, textvariable=self.summary, color=MUTED).pack(fill="x", expand=True, side="left")
         self.artists = table(p, [("キーワード", 202), ("画像", 88), ("説明なし", 90)], 4)
         label(p, "キーワードは @ なしで使えます。複数の場合は親フォルダ直下に画像を置かないでください。",
               9, MUTED).pack(fill="x", pady=(5, 0))
+        p = panel(page, "キャプションの前処理",
+                  "カンマ区切りで 1 タグ。Del → 登録名の削除 → Keep → ドロップの順に処理します。元の .txt は変更しません。",
+                  advice=lambda: show_tips(self, "captions"))
+        caption_controls(p, self.vars)
+        label(p, "ドロップ率は保護したタグより後に適用。タグごとの抽選結果は指定したパターン数で繰り返します。",
+              9, MUTED, justify="left", wraplength=610).pack(fill="x", pady=(7, 3))
+        row = frame(p)
+        row.pack(fill="x", pady=(6, 0))
+        self.caption_edit = button(row, "処理前後をプレビュー", self.preview_captions, "primary")
+        self.caption_edit.pack(side="right")
+        button(row, "先頭 1 タグだけ削除", lambda: self.reset_captions(1)).pack(side="left")
+        button(row, "初期値に戻す", self.reset_captions, "ghost").pack(side="left", padx=5)
         p = panel(page, "保存先", "学習ごとに新しいフォルダを作ります。")
         pick_row(p, "出力フォルダ", self.vars["output"], True)
         self.fields(p, [("name", "ファイル名の先頭", None)])
+
+    def reset_captions(self, delete=0):
+        self.set_values(dict(del_tokens=delete, remove_keyword_tags=False, keep_tokens=0, tag_dropout=0,
+                             caption_dropout=0, tag_variants=3))
+
+    def preview_captions(self):
+        if self.busy:
+            return
+        try:
+            keys = (*CAPTION_FIELDS, "remove_keyword_tags", "dataset", "single_name", "fallback_caption", "resolution",
+                    "mode", "seed", "lora_trigger", "lora_table")
+            config = parse({key: self.vars[key].get() for key in keys})
+            check_paths(config, training=False)
+            CaptionPreview(self, config, self.set_values, prefer_lora=self.views[1].winfo_ismapped())
+        except Exception as exc:
+            self.error(exc)
 
     def choose_steps(self):
         lower, upper = LIMITS["steps"]
@@ -470,38 +509,85 @@ class Studio(tk.Tk):
         if count is not None:
             self.vars["steps"].set(str(count))
 
+    def short_plan(self):
+        fields = {}
+        mode = self.vars["mode"].get()
+        if mode != "lora":
+            fields.update(steps=2, save_every=1)
+        if mode != "embedding":
+            fields.update(lora_steps=2, lora_save_every=1)
+        self.set_values(fields)
+
     def train_view(self, page):
         p = panel(page, "学習プラン")
+        selector(p, self.vars["mode"], list(MODES.items())).pack(fill="x", pady=(9, 6))
+        self.mode_hint = label(p, color=TEAL, bold=True)
+        self.mode_hint.pack(fill="x")
         head = frame(p)
-        head.pack(fill="x", pady=(3, 8))
-        self.plan_value = label(head, size=16, color=ACCENT, bold=True)
+        head.pack(fill="x", pady=(8, 0))
+        self.plan_value = label(head, size=15, color=ACCENT, bold=True)
         self.plan_value.pack(side="left")
-        self.workload = label(head, color=TEAL)
-        self.workload.pack(side="left", padx=(15, 0))
+        button(head, "各段階を 2 更新に設定", self.short_plan, "ghost").pack(side="right")
+        self.workload = label(head, size=9, color=MUTED)
+        self.workload.pack(side="left", padx=(13, 0))
+        steps_area = frame(page)
+        steps_area.pack(fill="x")
+        p = panel(steps_area, "固定する Embedding", "各フォルダに対応する登録名を使います。空の辞書や未登録の名前では開始できません。")
+        self.source_panel = p.master
+        self.source_entry = pick_row(p, "学習済みの辞書", self.vars["lora_table"])
+        self.source_hint = label(p, color=TEAL, bold=True)
+        self.source_hint.pack(fill="x", pady=(6, 0))
+
+        p = panel(steps_area, "Embedding    /    キーワードごとに学習")
+        self.embedding_panel = p.master
         row = frame(p)
-        row.pack(fill="x")
+        row.pack(fill="x", pady=(8, 0))
         for title, steps, save in (("確認  ·  2", 2, 1), ("試作  ·  1,000", 1000, 200),
                                     ("標準  ·  5,000", 5000, 500), ("長時間  ·  20,000", 20000, 1000)):
             button(row, title, lambda n=steps, s=save:
                    self.set_values(dict(steps=n, save_every=s))).pack(side="left", padx=(0, 5))
         button(row, "手動入力", self.choose_steps, "ghost").pack(side="left")
-        self.fields(p, [("resolution", "解像度の目安", (512, 768, 1024)), "steps", "batch", "save_every"])
-        self.fields(p, ["lr", ("schedule", "学習率の変化", ("wsd", "constant")), "seed", "max_grad"])
-        label(p, "各更新で全キーワードから 1 枚ずつ使います。同時処理枚数は同じサイズでまとめる上限です。",
+        self.fields(p, ["steps", "lr", ("schedule", "学習率の変化", ("wsd", "constant")), "save_every"])
+        self.fields(p, ["max_grad", "init_std"])
+
+        p = panel(steps_area, "LoRA    /    Embedding 固定  ×  1.0",
+                  "Qwen の出力の先頭に毎回 K 本を追加。複数の登録名をまとめて 1 つの LoRA に学習します。",
+                  advice=lambda: show_tips(self, "lora"))
+        self.lora_panel = p.master
+        row = frame(p)
+        row.pack(fill="x", pady=(10, 0))
+        label(row, "トリガーワード", bold=True).pack(side="left", padx=(0, 12))
+        selector(row, self.vars["lora_trigger"], list(TRIGGERS.items())).pack(side="left", fill="x", expand=True)
+        label(p, "LoRA 段階だけ、前処理後の文頭に辞書の名前を追加します。トリガーはドロップされません。",
+              9, MUTED, justify="left", wraplength=610).pack(fill="x", pady=(6, 0))
+        self.lora_caption_btn = button(p, "トリガー入りの学習文を確認", self.preview_captions, "ghost")
+        self.lora_caption_btn.pack(anchor="w", pady=(3, 0))
+        row = frame(p)
+        row.pack(fill="x", pady=(6, 0))
+        label(row, "対象層", color=MUTED, bold=True).pack(side="left", padx=(0, 12))
+        selector(row, self.vars["lora_target"], [("attention", "Attention  ·  Q K V O"),
+                 ("all", "Attention ＋ FFN")]).pack(side="left", fill="x", expand=True)
+        self.fields(p, ["lora_steps", "lora_lr", "lora_rank", "lora_alpha"])
+        self.fields(p, [("lora_optimizer", "Optimizer", ("AdamW", "AdamW8bit")),
+                        ("lora_schedule", "学習率の変化", ("constant", "wsd")), "lora_save_every"])
+        self.fields(p, ["lora_weight_decay", "lora_max_grad"])
+        label(p, "Rank は 1〜128。Alpha / Rank が差分の倍率です。AdamW8bit には bitsandbytes が必要です。",
               9, MUTED).pack(fill="x", pady=(9, 0))
+
+        p = panel(page, "共通設定", "各更新で全キーワードから 1 枚ずつ使います。同時処理枚数は同じサイズでまとめる上限です。")
+        self.fields(p, [("resolution", "解像度の目安", (512, 768, 1024)), "batch", "seed"])
         label(p, "wsd は最後の 10% で減衰。勾配上限 0 は制限なし。保存間隔 0 は最終版のみです。",
-              9, MUTED).pack(fill="x")
+              9, MUTED).pack(fill="x", pady=(9, 0))
         p = panel(page, "プレビュー", "間隔 0 は手動のみ。対象が空欄なら先頭、* なら全件を同じシードで生成します。")
         self.fields(p, ["preview_every", ("preview_artist", "キーワード", None), "preview_steps", "preview_cfg", "preview_shift"])
         self.fields(p, [("preview_prompt", "プロンプト", None)])
         self.fields(p, [("negative_prompt", "ネガティブ", None)])
-        p = panel(page, "詳細設定", "MOSS の時刻分布と、ベクトルの初期値を調整します。")
-        self.fields(p, ["logit_mean", "logit_std", "init_std"])
+        p = panel(page, "詳細設定", "各段階で使う MOSS の時刻分布を調整します。")
+        self.fields(p, ["logit_mean", "logit_std"])
 
     def model_view(self, page):
-        p = panel(page, "MOSS-Image", "Base / SFT の BF16 版を選択します。別の名前の DiT は手動指定として扱います。")
-        selector(p, self.vars["model_variant"], [("base","MOSS-Image Base"), ("sft","MOSS-Image SFT"),
-                 ("custom","手動で指定")],self.choose_model).pack(fill="x", pady=(7,5))
+        p = panel(page, "MOSS-Image", "Kromoss は v3（OPD-priming）の BF16 版です。別の互換 DiT は手動設定で指定できます。")
+        selector(p, self.model_preset, MODEL_CHOICES, self.choose_model).pack(fill="x", pady=(7, 5))
         self.dit_field = pick_row(p, "DiT", self.vars["dit"])
         for key, title in (("te", "Qwen3.5"), ("vae", "FLUX.2 VAE"),
                            ("tokenizer", "Tokenizer"), ("backend", "sd-scripts")):
@@ -509,7 +595,7 @@ class Studio(tk.Tk):
         row = frame(p)
         row.pack(fill="x", pady=(14,0))
         button(row, "パスを初期値に戻す", self.reset_paths).pack(side="right")
-        label(row, "DiT と Qwen は固定し、ベクトルのみを FP32 で学習します。", 9, TEAL).pack(side="left")
+        label(row, "DiT 本体と Qwen は両段階で固定します。", 9, TEAL).pack(side="left")
         p = panel(page, "GPU とキャッシュ", "GPU 番号は 0 から始まります。画像と説明文のキャッシュは学習間で再利用します。")
         self.fields(p, ["gpu"])
         tk.Checkbutton(p, text="勾配チェックポイントを使う（再計算で VRAM を節約）",
@@ -522,7 +608,8 @@ class Studio(tk.Tk):
         self.set_values({k: d[k] for k in ("dit","te","vae","backend","tokenizer")})
 
     def live_view(self, page):
-        p = panel(page, "進行状況")
+        p = panel(page)
+        label(p, textvariable=self.phase_title, size=12, color=ACCENT, bold=True).pack(fill="x")
         label(p, textvariable=self.progress_text, color=MUTED).pack(fill="x", pady=(6, 8))
         self.bar = ttk.Progressbar(p, maximum=1.0, value=0.0)
         self.bar.pack(fill="x")
@@ -563,7 +650,7 @@ class Studio(tk.Tk):
         row = frame(p)
         row.pack(fill="x", pady=(9, 0))
         button(row, "ログをコピー", self.copy_log).pack(side="left")
-        button(row, "保存した辞書を確認   →", self.last_result).pack(side="right")
+        button(row, "保存した重みを確認   →", self.last_result).pack(side="right")
 
     def table_view(self, page):
         p = panel(page, "ComfyUI に渡す辞書", "学習した .safetensors を選びます。再開専用の state.safetensors は使用できません。")
@@ -580,8 +667,20 @@ class Studio(tk.Tk):
         self.filter.trace_add("write", lambda *_: self.filter_artists())
         self.add.trace_add("write", self.invalidate_file)
         label(p, textvariable=self.file_summary, color=MUTED).pack(fill="x", pady=(7, 9))
-        self.export_btn = button(p, "単独で書き出す…", lambda: self.publish(False), "primary")
-        self.export_btn.pack(anchor="w")
+        row = frame(p)
+        row.pack(fill="x")
+        self.export_btn = button(row, "辞書を書き出す…", lambda: self.publish(False), "primary")
+        self.export_btn.pack(side="left")
+        self.use_btn = button(row, "この辞書を固定して LoRA 学習へ   →", self.use_table, "ghost")
+        self.use_btn.pack(side="left", padx=8)
+        p = panel(page, "Embedding ＋ LoRA", "上の辞書と LoRA の対応を SHA-256 で確認してから書き出します。既存ファイルは上書きしません。")
+        pick_row(p, "生成用 LoRA", self.lora_file)
+        row = frame(p)
+        row.pack(fill="x", pady=(9, 0))
+        self.pair_btn = button(row, "2 ファイルを ComfyUI に書き出す…", self.publish_pair, "primary")
+        self.pair_btn.pack(side="left")
+        button(row, "ペアでの生成手順", lambda: self.help_window("workflows/README.md"),
+               "ghost").pack(side="left", padx=6)
         p = panel(page, "既存の辞書と結合", "同じベクトル数の辞書を新しいファイルに結合します。元のモデルと各辞書の利用条件を確認してください。")
         pick_row(p, "既存の辞書", self.base)
         self.replace = tk.BooleanVar(value=False)
@@ -612,12 +711,14 @@ class Studio(tk.Tk):
         if os.path.lexists(dest):
             return messagebox.showinfo("専用ノード", f"同名のフォルダがあるため変更しません。\n{dest}", parent=self)
         if not messagebox.askokcancel("専用ノードを追加",
-                f"同梱の Python ファイル 2 点と説明書を新規配置します。\n{dest}\n\nComfyUI は自動で再起動しません。", parent=self):
+                f"同梱の Python ファイル 2 点、入力補完用の JavaScript と説明書を新規配置します。\n{dest}\n\nComfyUI は自動で再起動しません。", parent=self):
             return
         try:
             source = HOME / "comfyui" / "moss_loom"
-            files = [(name, (source / name).read_bytes()) for name in ("README.md", "prefix.py", "__init__.py")]
+            files = [(name, (source / name).read_bytes()) for name in
+                     ("README.md", "prefix.py", "web/keywords.js", "__init__.py")]
             dest.mkdir(exist_ok=False)
+            (dest / "web").mkdir()
             for name, data in files:
                 with (dest / name).open("xb") as f:
                     f.write(data)
@@ -629,7 +730,7 @@ class Studio(tk.Tk):
     def set_values(self, config):
         for k, val in config.items():
             if k in self.vars:
-                self.vars[k].set(val)
+                self.vars[k].set(display_value(val) if type(val) is float else val)
 
     def values(self):
         return parse({k: v.get() for k, v in self.vars.items()})
@@ -673,7 +774,8 @@ class Studio(tk.Tk):
             self.table_info = inspect_table(Path(self.add.get()))
             self.filter.set("")
             k = self.table_info["vectors"]
-            model = self.table_info["metadata"].get("model_variant", "—")
+            meta = self.table_info["metadata"]
+            model = model_title(meta.get("model_variant"), meta.get("base_model", ""))
             self.file_summary.set(f"{len(self.table_info['artists']):,} 件    /    {k} × 4,096 次元    /    {model}    /    辞書 SHA-256 一致")
             return True
         except Exception as e:
@@ -704,10 +806,48 @@ class Studio(tk.Tk):
     def last_result(self):
         if self.last_table:
             self.add.set(str(self.last_table))
+            self.lora_file.set(str(self.last_lora or ""))
             self.show(4)
             self.inspect()
         else:
             messagebox.showinfo("Embedding 辞書", "初回の重み保存後に利用できます。")
+
+    def use_table(self):
+        if self.busy or not self.inspect():
+            return
+        self.set_values(dict(mode="lora", lora_table=self.add.get()))
+        self.show(1)
+        self.source_entry.xview_moveto(1)
+
+    def publish_pair(self):
+        if self.busy or not self.inspect():
+            return
+        source = Path(self.add.get())
+        lora = Path(self.lora_file.get())
+        if not lora.is_file():
+            return self.error("生成用の LoRA（-lora-sXXXXXX.safetensors）を選択してください。")
+        start = getattr(self, "export_dir", EMBEDDINGS).parent
+        folder = filedialog.askdirectory(parent=self, title="ComfyUI の models フォルダを選択",
+                                         initialdir=str(start if start.is_dir() else HOME), mustexist=True)
+        if not folder:
+            return
+        models = Path(folder)
+        if not messagebox.askokcancel("ペアを書き出す",
+                f"次の場所に保存します。同じ内容のファイルは再利用します。\n\n"
+                f"{models / 'embeddings' / source.name}\n{models / 'loras' / lora.name}", parent=self):
+            return
+
+        def work():
+            try:
+                table_path, lora_path = export_pair(source, lora, models)
+                self.events.put(dict(event="pair_published", table=str(table_path), path=str(lora_path)))
+            except Exception as exc:
+                self.events.put(dict(event="error", text=str(exc)))
+            finally:
+                self.events.put(dict(event="exit", code=0))
+        self.set_busy(True, "publish")
+        self.stage.set("辞書と LoRA を照合中")
+        threading.Thread(target=work, daemon=True).start()
 
     def publish(self, merge):
         if self.busy or not self.inspect():
@@ -760,20 +900,22 @@ class Studio(tk.Tk):
         for tab in self.tabs[:3]:
             tab.configure(state="disabled" if value and mode == "train" else "normal",
                           disabledforeground="#969ABB")
-        for b in (self.start_btn, self.resume_btn, self.check_btn, self.scan_btn, self.merge_btn, self.export_btn, self.load_btn):
+        for b in (self.start_btn, self.resume_btn, self.check_btn, self.scan_btn, self.merge_btn,
+                  self.caption_btn, self.caption_edit, self.lora_caption_btn,
+                  self.export_btn, self.pair_btn, self.use_btn, self.load_btn):
             b.configure(state="disabled" if value else "normal")
         for b in self.controls.values():
             b.configure(state="disabled")
         self.controls["pause"].configure(text="一時停止")
 
     def resume(self):
-        path = filedialog.askopenfilename(parent=self, title="実行フォルダの state.safetensors を選択",
+        path = filedialog.askopenfilename(parent=self, title="state.safetensors または lora/lora_state.safetensors を選択",
                                           initialdir=str(self.run_dir or self.vars["output"].get()),
-                                          filetypes=[("再開情報", "state.safetensors"), *TENSORS])
+                                          filetypes=[("再開情報", "*state.safetensors"), *TENSORS])
         if path:
             try:
                 path = resolve_resume(path)
-                self.set_values(read_config(path.parent / "config.json"))
+                self.set_values(read_config(path.parent / "config.json", resume=True))
                 self.start("train", path)
             except Exception as e:
                 self.error(e)
@@ -794,10 +936,26 @@ class Studio(tk.Tk):
                 if resume:
                     args.extend(["--resume", str(resume)])
                 text = "前回の設定で再開" if resume else "新規学習"
+                summary = []
+                if c["mode"] == "lora":
+                    info = inspect_table(Path(c["lora_table"]))
+                    summary.append(f"固定辞書    {c['lora_table']}    ·    K={info['vectors']}")
+                    if info["metadata"].get("model_variant", c["model_variant"]) != c["model_variant"]:
+                        summary.append("注意    辞書の学習元と今回の DiT が異なります。")
+                else:
+                    summary.append(f"Embedding    {c['steps']:,} 更新    ·    K={c['vectors']}    ·    LR {c['lr']}")
+                summary.append(caption_summary(c))
+                if c["mode"] != "embedding":
+                    summary.append(f"LoRA トリガー    {TRIGGERS[c['lora_trigger']]}")
+                    if c["mode"] == "chain":
+                        summary.append("最終辞書を自動で固定し、LoRA に進みます。")
+                    summary.append(f"LoRA    {c['lora_steps']:,} 更新    ·    LR {display_value(c['lora_lr'])}    ·    "
+                                   f"Rank {c['lora_rank']}    ·    Alpha {c['lora_alpha']:g}")
+                    summary.append(f"{c['lora_target']}    ·    {c['lora_optimizer']}    ·    Embedding 固定 × 1.0")
+                plan = "\n".join(summary)
                 if not messagebox.askokcancel(text,
-                        f"{c['dataset']}\n\n{MODEL_TITLES[c['model_variant']]}    /    {Path(c['dit']).name}\n"
-                        f"{c['vectors']} ベクトル    ·    LR {c['lr']}    ·    {c['resolution']} px\n"
-                        f"{c['steps']:,} 更新 / キーワード    ·    GPU {c['gpu']}\n"
+                        f"{c['dataset']}\n\n{model_title(c['model_variant'], c['dit'])}    /    {Path(c['dit']).name}\n"
+                        f"{plan}\n{c['resolution']} px    ·    GPU {c['gpu']}\n"
                         f"保存先    {c['output']}\n\n新しい実行フォルダで開始します。"):
                     return
             else:
@@ -815,7 +973,9 @@ class Studio(tk.Tk):
         if mode == "train":
             self.show(3)
             self.paused = self.stopping = False
-            self.run_dir = self.last_table = self.preview_path = None
+            self.run_dir = self.last_table = self.last_lora = self.preview_path = None
+            self.lora_file.set("")
+            self.phase_title.set(MODES[c["mode"]])
             self.chart.reset()
             self.progress_text.set("画像とキャプションを読み込み中")
             self.bar["value"] = 0
@@ -823,8 +983,8 @@ class Studio(tk.Tk):
                 stat.configure(text="—")
             self.thumb.configure(image=self.blank_image, text="生成待ち")
             self.details.set("初回のキャッシュ作成には時間がかかります。")
-            self.log(f"\n{time.strftime('%H:%M:%S')}    {c['name']}    {MODEL_TITLES[c['model_variant']]}    "
-                     f"K={c['vectors']}    GPU {c['gpu']}")
+            self.log(f"\n{time.strftime('%H:%M:%S')}    {c['name']}    {model_title(c['model_variant'], c['dit'])}    "
+                     f"{MODES[c['mode']]}    GPU {c['gpu']}")
         def read():
             try:
                 # Each worker receives its own immutable launch settings, even with two windows open.
@@ -889,6 +1049,24 @@ class Studio(tk.Tk):
                 b.configure(state="normal")
             if self.closing:
                 self.control("stop")
+        elif event == "phase":
+            chained = self.vars["mode"].get() == "chain"
+            if msg["phase"] == "lora":
+                title = ("2 / 2    " if chained else "") + "LoRA    ·    Embedding 固定"
+                self.last_table = Path(msg["table"])
+                self.add.set(str(self.last_table))
+            else:
+                title = ("1 / 2    " if chained else "") + "Embedding"
+            self.phase_title.set(f"{title}    /    K={msg['vectors']}")
+            self.log(f"\n{title}    ·    {msg['total']:,} 更新")
+            self.chart.reset()
+            self.preview_path = None
+            self.thumb.configure(image=self.blank_image, text="生成待ち")
+            self.details.set("この段階で生成したプレビューを表示します。")
+            self.progress_text.set(f"{title} を準備中")
+            self.bar["value"] = 0
+            for stat in self.numbers.values():
+                stat.configure(text="—")
         elif event == "paused":
             self.paused = msg["paused"]
             self.stage.set("一時停止中" if self.paused else "再開中")
@@ -899,9 +1077,9 @@ class Studio(tk.Tk):
             self.bar["value"] = msg["current"] / max(1, msg["total"])
         elif event == "metric":
             if not self.stopping:
-                self.stage.set("学習中")
+                self.stage.set("LoRA 学習中  ·  辞書固定" if msg["phase"] == "lora" else "Embedding 学習中")
             self.progress_text.set(f"{msg['step'] / msg['total']:.1%}     延べ {msg['images']:,} 枚    "
-                                   f"学習率 {msg['lr']:.5g}    平均勾配ノルム {msg['grad']:.4g}")
+                                   f"学習率 {msg['lr']:.5g}    勾配ノルム {msg['grad']:.4g}")
             self.bar["value"] = msg["step"] / msg["total"]
             vals = (f"{msg['step']:,} / {msg['total']:,}", f"{msg['loss']:.5f}", f"{msg['speed']:.2f}",
                     duration(msg["eta"]), f"{msg['vram']:.1f} GiB")
@@ -912,6 +1090,10 @@ class Studio(tk.Tk):
             self.last_table = Path(msg["path"])
             self.add.set(str(self.last_table))
             self.log(f"保存    {self.last_table.name}")
+        elif event == "lora_saved":
+            self.last_lora = Path(msg["path"])
+            self.lora_file.set(str(self.last_lora))
+            self.log(f"保存    lora/{self.last_lora.name}    ＋    {Path(msg['table']).name}")
         elif event == "preview":
             from PIL import Image, ImageTk
             self.preview_path = Path(msg["path"])
@@ -921,6 +1103,10 @@ class Studio(tk.Tk):
             self.thumb.configure(image=self.image, text="")
             self.details.set(f"{msg['name']}    {msg['step']:,} 更新    画像をクリックすると原寸で開きます。")
             self.log(f"生成    {self.preview_path.name}    {msg['name']}")
+        elif event == "pair_published":
+            self.stage.set("ペアの書き出し完了")
+            messagebox.showinfo("書き出し完了", f"{msg['table']}\n{msg['path']}\n\n"
+                                "ComfyUI の一覧を更新し、学習モデルに合う _LoRA.json で両方を指定してください。")
         elif event == "published":
             self.stage.set("書き出し完了")
             messagebox.showinfo("書き出し完了", f"{msg['path']}\n\nComfyUI の一覧を更新し、MOSS Loom · Apply Prefix の table 欄で選択してください。")
@@ -931,8 +1117,8 @@ class Studio(tk.Tk):
                 self.stage.set("エラー")
                 self.error(text)
             elif self.mode in ("scan", "check"):
-                self.stage.set("集計完了" if self.mode == "scan" else "パスと画像を確認済み")
-                self.show(0)
+                self.stage.set("集計完了" if self.mode == "scan" else "設定を確認済み")
+                self.show(1 if self.mode == "check" and self.vars["mode"].get() != "embedding" else 0)
             else:
                 self.stage.set("完了" if event == "done" else "停止しました")
                 self.progress_text.set(text)

@@ -1,0 +1,690 @@
+{
+  "id": "c7920f46-3284-4b27-b869-abc7f281e3b6",
+  "revision": 0,
+  "last_node_id": 14,
+  "last_link_id": 13,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader",
+      "pos": [
+        36,
+        90
+      ],
+      "size": [
+        382,
+        104
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "MOSS-Image  /  Base",
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "moss_image_base_bf16.safetensors",
+        "default"
+      ],
+      "color": "#2b4059",
+      "bgcolor": "#1b2b40"
+    },
+    {
+      "id": 14,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        476,
+        90
+      ],
+      "size": [
+        382,
+        122
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            13
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "01    LoRA  /  学習時の辞書と併用",
+      "properties": {
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "ooo3-lora-s002000.safetensors",
+        1
+      ],
+      "color": "#644481",
+      "bgcolor": "#382750"
+    },
+    {
+      "id": 2,
+      "type": "CLIPLoader",
+      "pos": [
+        36,
+        304
+      ],
+      "size": [
+        382,
+        128
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            2,
+            3
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "Qwen3.5-9B  /  moss_image",
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3.5_9b_int8_convrot.safetensors",
+        "moss_image",
+        "default"
+      ],
+      "color": "#2b4059",
+      "bgcolor": "#1b2b40"
+    },
+    {
+      "id": 3,
+      "type": "CLIPTextEncode",
+      "pos": [
+        476,
+        304
+      ],
+      "size": [
+        382,
+        254
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            4
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "02    プロンプト  /  Positive",
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        "ooo, A girl wearing a red scarf, holding a lantern by the sea,\na lighthouse in the background."
+      ],
+      "color": "#285447",
+      "bgcolor": "#193a34"
+    },
+    {
+      "id": 4,
+      "type": "CLIPTextEncode",
+      "pos": [
+        476,
+        664
+      ],
+      "size": [
+        382,
+        157
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            6
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "ネガティブ  /  Negative",
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        "watermark, logo, text, blur, jpeg artifacts"
+      ],
+      "color": "#5a3847",
+      "bgcolor": "#382530"
+    },
+    {
+      "id": 5,
+      "type": "MossLoomApply",
+      "pos": [
+        918,
+        304
+      ],
+      "size": [
+        382,
+        224
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "links": [
+            5
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "resolved",
+          "type": "STRING",
+          "links": [
+            10
+          ],
+          "slot_index": 1
+        }
+      ],
+      "title": "03    MOSS Loom  /  辞書と登録名",
+      "properties": {
+        "Node name for S&R": "MossLoomApply"
+      },
+      "widgets_values": [
+        "base-k1-ooo3-s020000.safetensors",
+        "@ooo",
+        true
+      ],
+      "color": "#12615a",
+      "bgcolor": "#103b3a"
+    },
+    {
+      "id": 6,
+      "type": "PreviewAny",
+      "pos": [
+        1360,
+        814
+      ],
+      "size": [
+        332,
+        122
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "source",
+          "type": "*",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 0
+        }
+      ],
+      "title": "適用したキーワードとベクトル数",
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": [],
+      "color": "#12615a",
+      "bgcolor": "#103b3a"
+    },
+    {
+      "id": 7,
+      "type": "EmptyFlux2LatentImage",
+      "pos": [
+        918,
+        772
+      ],
+      "size": [
+        382,
+        134
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            7
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "画像サイズ  /  16 px 単位",
+      "properties": {
+        "Node name for S&R": "EmptyFlux2LatentImage"
+      },
+      "widgets_values": [
+        1024,
+        1024,
+        1
+      ],
+      "color": "#493f65",
+      "bgcolor": "#312b45"
+    },
+    {
+      "id": 8,
+      "type": "KSampler",
+      "pos": [
+        1360,
+        386
+      ],
+      "size": [
+        332,
+        344
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 12
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 5
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 6
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            8
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "04    KSampler  /  シード固定",
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        4218,
+        "fixed",
+        37,
+        3.2,
+        "er_sde",
+        "simple",
+        1
+      ],
+      "color": "#625034",
+      "bgcolor": "#3c3120"
+    },
+    {
+      "id": 9,
+      "type": "VAELoader",
+      "pos": [
+        1360,
+        90
+      ],
+      "size": [
+        332,
+        95
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            9
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "FLUX.2  /  VAE",
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "flux2-vae.safetensors"
+      ],
+      "color": "#2b4059",
+      "bgcolor": "#1b2b40"
+    },
+    {
+      "id": 10,
+      "type": "VAEDecode",
+      "pos": [
+        1752,
+        272
+      ],
+      "size": [
+        410,
+        84
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 8
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            11
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "VAE デコード",
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      },
+      "widgets_values": [],
+      "color": "#2b4059",
+      "bgcolor": "#1b2b40"
+    },
+    {
+      "id": 11,
+      "type": "SaveImage",
+      "pos": [
+        1752,
+        454
+      ],
+      "size": [
+        410,
+        488
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 11
+        }
+      ],
+      "outputs": [],
+      "title": "05    画像保存  /  Base + LoRA",
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "MOSS_Loom/Examples/OOO/Base_K1_LoRA"
+      ],
+      "color": "#285447",
+      "bgcolor": "#193a34"
+    },
+    {
+      "id": 12,
+      "type": "SkipLayerGuidanceDiTSimple",
+      "pos": [
+        918,
+        90
+      ],
+      "size": [
+        382,
+        148
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 13
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            12
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "Base  /  SLG 22  ·  ネガティブ側",
+      "properties": {
+        "Node name for S&R": "SkipLayerGuidanceDiTSimple"
+      },
+      "widgets_values": [
+        "",
+        "22",
+        0,
+        1
+      ],
+      "color": "#2b4059",
+      "bgcolor": "#1b2b40"
+    },
+    {
+      "id": 13,
+      "type": "Note",
+      "pos": [
+        36,
+        516
+      ],
+      "size": [
+        382,
+        426
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "title": "MOSS Loom  /  Base  ·  LoRA ＋ 辞書",
+      "widgets_values": [
+        "MOSS-Image Base  /  OOO\n\nmodels/embeddings/ に\nbase-k1-ooo3-s020000.safetensors\n\nmodels/loras/ に\nooo3-lora-s002000.safetensors\n\n本文の先頭は ooo, です。\n辞書側は @ooo を指定します。\n\nLoRA の効果を比較するには、辞書と本文を\n固定し、LoRA の強度だけ 0 と 1 で切り替えます。"
+      ],
+      "color": "#485263",
+      "bgcolor": "#262e3d"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      14,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      0,
+      "CLIP"
+    ],
+    [
+      3,
+      2,
+      0,
+      4,
+      0,
+      "CLIP"
+    ],
+    [
+      4,
+      3,
+      0,
+      5,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      5,
+      5,
+      0,
+      8,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      6,
+      4,
+      0,
+      8,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      7,
+      7,
+      0,
+      8,
+      3,
+      "LATENT"
+    ],
+    [
+      8,
+      8,
+      0,
+      10,
+      0,
+      "LATENT"
+    ],
+    [
+      9,
+      9,
+      0,
+      10,
+      1,
+      "VAE"
+    ],
+    [
+      10,
+      5,
+      1,
+      6,
+      0,
+      "STRING"
+    ],
+    [
+      11,
+      10,
+      0,
+      11,
+      0,
+      "IMAGE"
+    ],
+    [
+      12,
+      12,
+      0,
+      8,
+      0,
+      "MODEL"
+    ],
+    [
+      13,
+      14,
+      0,
+      12,
+      0,
+      "MODEL"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.62,
+      "offset": [
+        14,
+        15
+      ]
+    }
+  },
+  "version": 0.4
+}

@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """ComfyUI node for MOSS Loom prefix tables."""
+import asyncio
 from pathlib import Path
+import sys
 
-from .prefix import apply_prefix, sidecars
+from safetensors import SafetensorError
+
+from .prefix import apply_prefix, keyword_list, sidecars
 
 
+WEB_DIRECTORY = "./web"
 NO_TABLE = "(none)"
 
 
@@ -29,6 +34,29 @@ def _active(enabled, keywords):
     return enabled and bool(keywords and keywords.replace(",", "").strip())
 
 
+def _register_keywords():
+    # The trainer also imports prefix.py outside ComfyUI. Never start a server there.
+    server = getattr(sys.modules.get("server"), "PromptServer", None)
+    instance = getattr(server, "instance", None)
+    if instance is None:
+        return
+    from aiohttp import web
+
+    @instance.routes.get("/moss_loom/keywords")
+    async def keywords(request):
+        table = request.query.get("table", "")
+        if not table or table == NO_TABLE:
+            return web.json_response({"error": "先に辞書を選んでください。"}, status=400)
+        try:
+            # Only allow files exposed by the same ComfyUI selector as inference.
+            path = _table_path(table)
+            data = await asyncio.to_thread(keyword_list, path)
+        except (OSError, SafetensorError, ValueError, TypeError):
+            return web.json_response({"error": "辞書を読めません。学習済みの Embedding 辞書を選んでください。"},
+                                     status=400)
+        return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+
 class MossLoomApply:
     CATEGORY = "model/conditioning/moss_image"
     FUNCTION = "apply"
@@ -42,6 +70,8 @@ class MossLoomApply:
             "conditioning": ("CONDITIONING",),
             "table": ([NO_TABLE, *_tables()], {"tooltip": "models/embeddings の MOSS Loom テーブル"}),
             "keywords": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False,
+                                    "pysssss.autocomplete": False,
+                                    "placeholder": "登録名を検索  ·  @ は省略可",
                                     "tooltip": "登録名を半角カンマか改行で区切ります。@ は省略できます。空欄なら適用しません。"}),
             "enabled": ("BOOLEAN", {"default": True}),
         }}
@@ -80,3 +110,4 @@ class MossLoomApply:
 
 NODE_CLASS_MAPPINGS = {"MossLoomApply": MossLoomApply}
 NODE_DISPLAY_NAME_MAPPINGS = {"MossLoomApply": "MOSS Loom · Apply Prefix"}
+_register_keywords()
